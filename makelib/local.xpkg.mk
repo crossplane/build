@@ -37,19 +37,25 @@ local.xpkg.digest = $(or $(LOCAL_XPKG_DIGEST),sha256:$$(printf '%s' "$(1)" | $(S
 local.xpkg.sync: local.xpkg.init $(CROSSPLANE_CLI)
 	@$(INFO) copying local xpkg cache to Crossplane pod
 	@mkdir -p $(XPKG_OUTPUT_DIR)/cache/xpkg.crossplane.internal/dev
-	@# Extract each .xpkg and place it under two cache keys so that both
-	@# Crossplane <=2.1 and >=2.2 find the package with pullPolicy: Never.
+	@# Extract each .xpkg and place it under three cache keys so that every
+	@# Crossplane version finds the package with pullPolicy: Never.
 	@# - <source>@<digest>.gz — Crossplane <=2.1 uses GetSource() as cache key
 	@# - <friendlyid>.gz     — Crossplane >=2.2 uses FriendlyID() as cache key
 	@#   FriendlyID is ToDNSLabel(truncate(source,50) + "-" + truncate(digest,12)),
 	@#   where ToDNSLabel maps non-alphanumeric chars to "-" and caps at 63 chars.
 	@#   See https://github.com/crossplane/crossplane/blob/v2.2.0-rc.1/internal/xpkg/name.go
+	@# - <cachekey>.gz       — newer Crossplane uses CacheKey() as cache key
+	@#   CacheKey is ToDNSLabel(truncate(source,50)) + "-" + the full digest
+	@#   with non-alphanumeric chars mapped to "-".
+	@#   See https://github.com/crossplane/crossplane-runtime/pull/1320
 	@for pkg in $(XPKG_OUTPUT_DIR)/linux_*/*; do \
 		pkgname=$$(basename $$pkg | sed 's/-v\([0-9]*\.[0-9]*\.[0-9]*.*\)\.xpkg//'); \
 		digest="$(call local.xpkg.digest,$$pkgname)"; \
 		$(CROSSPLANE_CLI) xpkg extract --from-xpkg $$pkg -o "$(XPKG_OUTPUT_DIR)/cache/xpkg.crossplane.internal/dev/$$pkgname@$$digest.gz"; \
 		friendlyid=$$(printf '%.50s-%.12s' "xpkg.crossplane.internal/dev/$$pkgname" "$$digest" | sed 's/[^a-z0-9]/-/g' | cut -c1-63 | sed 's/-*$$//'); \
 		cp "$(XPKG_OUTPUT_DIR)/cache/xpkg.crossplane.internal/dev/$$pkgname@$$digest.gz" $(XPKG_OUTPUT_DIR)/cache/$$friendlyid.gz; \
+		cachekey=$$(printf '%.50s' "xpkg.crossplane.internal/dev/$$pkgname" | sed 's/[^a-z0-9]/-/g' | sed 's/^-*//; s/-*$$//')-$$(printf '%s' "$$digest" | sed 's/[^a-zA-Z0-9]/-/g'); \
+		cp "$(XPKG_OUTPUT_DIR)/cache/xpkg.crossplane.internal/dev/$$pkgname@$$digest.gz" $(XPKG_OUTPUT_DIR)/cache/$$cachekey.gz; \
 	done
 	@XPPOD=$$($(KUBECTL) -n $(CROSSPLANE_NAMESPACE) get pod -l app=crossplane,patched=true -o jsonpath="{.items[0].metadata.name}"); \
 		$(KUBECTL) -n $(CROSSPLANE_NAMESPACE) cp $(XPKG_OUTPUT_DIR)/cache -c dev $$XPPOD:/tmp
